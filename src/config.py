@@ -121,6 +121,8 @@ class BotConfig:
         {normalize_emoji("🖼️"), normalize_emoji("🏆")}
     )
     allowed_trigger_user_ids: frozenset[int] = frozenset()
+    private_min_image_long_edge: int = 1280
+    private_only_uncompressed_documents: bool = False
 
     @classmethod
     def from_env(cls) -> BotConfig:
@@ -158,6 +160,11 @@ class BotConfig:
 
         frame_name = os.getenv("UNFRAMEO_FRAME", "").strip() or None
 
+        raw_min_edge = os.getenv("PRIVATE_MIN_IMAGE_LONG_EDGE", "1280").strip()
+        private_min_edge = int(raw_min_edge) if raw_min_edge else 0
+        if private_min_edge < 0:
+            raise ValueError("PRIVATE_MIN_IMAGE_LONG_EDGE darf nicht negativ sein.")
+
         return cls(
             telegram_bot_token=token,
             allowed_chat_ids=allowed_chat_ids,
@@ -179,5 +186,9 @@ class BotConfig:
             ),
             allowed_trigger_user_ids=_parse_int_set(
                 os.getenv("ALLOWED_TRIGGER_USER_IDS")
+            ),
+            private_min_image_long_edge=private_min_edge,
+            private_only_uncompressed_documents=_parse_bool(
+                os.getenv("PRIVATE_ONLY_UNCOMPRESSED_DOCUMENTS"), False
             ),
         )

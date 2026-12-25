@@ -7,7 +7,9 @@ Der Versand an den Bilderrahmen erfolgt über das Open-Source-Tool [`unframeo`](
 > **Datenschutz & Prozessdiagramme:** Eine ausführliche Erklärung inkl. Ablauf- und Datenflussdiagrammen findest du in [DATENSCHUTZ.md](./DATENSCHUTZ.md).
 
 ## Features & Datenschutz
-- **Direktchat:** Jedes Foto, das du direkt an den Bot sendest (oder aus einer Gruppe weiterleitest), geht sofort an deinen Frameo-Bilderrahmen.
+- **Direktchat:** Jedes Foto, das du direkt an den Bot sendest (oder aus einer Gruppe weiterleitest), geht sofort an deinen Frameo-Bilderrahmen. Optional gelten **nur im Direktchat** (nicht in Gruppen!) Qualitätsfilter:
+  - `PRIVATE_MIN_IMAGE_LONG_EDGE` (Standard: `1280` px, `0` = aus): Lehnt zu kleine/verpixelte Bilder ab und gibt dir im Direktchat direkt Bescheid.
+  - `PRIVATE_ONLY_UNCOMPRESSED_DOCUMENTS` (Standard: `false`): Erzwingt auf Wunsch, dass im Direktchat nur unkomprimierte Bilddateien (ohne Telegram-Kompression) akzeptiert werden.
 - **Gruppen-Steuerung (`GROUP_MODE=trigger`, Standard):** Fotos in der Familiengruppe werden erst auf Kommando übertragen:
   1. `/frameo` direkt in der Bildunterschrift (z. B. `/frameo Urlaub in Rom` – `/frameo` wird automatisch aus der Rahmen-Caption entfernt).
   2. `/frameo` als **Antwort (Reply)** auf ein beliebiges Foto in der Gruppe (optional mit neuer Bildunterschrift: `/frameo Oma & Opa`).

@@ -45,6 +45,20 @@ from src.bot import (
 )
 from src.config import BotConfig, normalize_emoji
 from src.frameo_client import FrameoClient, FrameoSendError
+from src.image_utils import get_image_dimensions
+
+
+def _make_png_bytes(width: int, height: int) -> bytes:
+    import struct
+
+    return b"\x89PNG\r\n\x1a\n" + b"\x00\x00\x00\x0dIHDR" + struct.pack(">II", width, height) + b"\x08\x02\x00\x00\x00"
+
+
+def _make_jpeg_bytes(width: int, height: int) -> bytes:
+    import struct
+
+    # SOI + SOF0 segment (length=11, precision=8, height, width, components=3)
+    return b"\xff\xd8\xff\xc0" + struct.pack(">HBHHB", 11, 8, height, width, 3) + b"\x00" * 6 + b"\xff\xd9"
 
 
 def _make_config(tmp_dir: Path, **overrides) -> BotConfig:
@@ -316,6 +330,80 @@ class TestTelegramFrameoBot(unittest.TestCase):
             await bot.handle_frameo_command(upd3, context)
             self.assertEqual(frameo.send_photo.await_count, 3)
             self.assertEqual(frameo.send_photo.call_args.kwargs["caption"], "Neuer Titel")
+
+        asyncio.run(_run())
+
+    def test_private_quality_filters_do_not_affect_groups(self) -> None:
+        async def _run() -> None:
+            # Header-Parser testen (PNG & JPEG)
+            png_path = self.tmp_dir / "sample.png"
+            png_path.write_bytes(_make_png_bytes(2560, 1440))
+            self.assertEqual(get_image_dimensions(png_path), (2560, 1440))
+
+            jpg_path = self.tmp_dir / "sample.jpg"
+            jpg_path.write_bytes(_make_jpeg_bytes(1920, 1080))
+            self.assertEqual(get_image_dimensions(jpg_path), (1920, 1080))
+
+            cfg = _make_config(
+                self.tmp_dir,
+                private_min_image_long_edge=1920,
+                private_only_uncompressed_documents=True,
+            )
+            frameo = MagicMock(spec=FrameoClient)
+            frameo.send_photo = AsyncMock()
+            bot = TelegramFrameoBot(cfg, frameo=frameo)
+
+            # 1) Privatchat: komprimiertes Foto wird bei private_only_uncompressed_documents=True abgelehnt (ohne Download)
+            seen_paths: list[Path] = []
+            context = _make_context(seen_paths)
+            priv_photo_msg = _make_message(
+                photo=[MagicMock(file_id="p_comp", width=2560, height=1440)]
+            )
+            upd_priv_comp = MagicMock(
+                effective_chat=MagicMock(id=424242, type="private"),
+                effective_message=priv_photo_msg,
+            )
+            await bot.handle_media(upd_priv_comp, context)
+            frameo.send_photo.assert_not_awaited()
+            context.bot.get_file.assert_not_awaited()
+            priv_photo_msg.reply_text.assert_awaited_once()
+
+            # 2) Privatchat: unkomprimiertes PNG-Dokument mit nur 800x600 -> abgelehnt & Temp-Datei gelöscht
+            small_png_bytes = _make_png_bytes(800, 600)
+
+            async def fake_download_small_png(custom_path: Path) -> None:
+                custom_path.write_bytes(small_png_bytes)
+                seen_paths.append(custom_path)
+
+            tg_file_small = MagicMock()
+            tg_file_small.download_to_drive = AsyncMock(side_effect=fake_download_small_png)
+            context.bot.get_file = AsyncMock(return_value=tg_file_small)
+
+            priv_small_doc = _make_message(
+                document=MagicMock(file_id="doc_small", mime_type="image/png", file_size=5000)
+            )
+            upd_priv_small = MagicMock(
+                effective_chat=MagicMock(id=424242, type="private"),
+                effective_message=priv_small_doc,
+            )
+            await bot.handle_media(upd_priv_small, context)
+            frameo.send_photo.assert_not_awaited()
+            priv_small_doc.reply_text.assert_awaited_once()
+            self.assertFalse(seen_paths[-1].exists(), "Abgelehnte Temp-Datei wurde nicht gelöscht!")
+
+            # 3) Gruppe: dasselbe kleine komprimierte Foto mit /frameo geht TROTZDEM durch!
+            group_small_msg = _make_message(
+                message_id=99,
+                photo=[MagicMock(file_id="g_small", width=800, height=600)],
+                caption="/frameo Gruppenfoto",
+            )
+            upd_group = MagicMock(
+                effective_chat=MagicMock(id=-100111222333, type="supergroup"),
+                effective_message=group_small_msg,
+                effective_user=MagicMock(id=777),
+            )
+            await bot.handle_media(upd_group, context)
+            frameo.send_photo.assert_awaited_once()
 
         asyncio.run(_run())
 

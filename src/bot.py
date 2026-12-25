@@ -26,6 +26,7 @@ from .config import (
     normalize_emoji,
 )
 from .frameo_client import FrameoClient, FrameoSendError
+from .image_utils import get_image_dimensions
 
 logging.basicConfig(
     format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
@@ -257,8 +258,10 @@ class TelegramFrameoBot:
         file_id, ext = image_info
         has_cmd, cleaned_caption = extract_frameo_caption_trigger(message.caption)
 
-        # In Privatchats immer direkt senden
+        # In Privatchats: Qualitätsfilter prüfen (gilt NICHT für Gruppen) und direkt senden
         if chat.type == "private":
+            if not await self._check_private_quality_pre_download(message):
+                return
             await self._download_and_send(
                 context=context,
                 chat_id=chat.id,
@@ -268,6 +271,7 @@ class TelegramFrameoBot:
                 ext=ext,
                 caption=cleaned_caption,
                 reply_message_for_errors=message,
+                enforce_min_long_edge=self.config.private_min_image_long_edge,
             )
             return
 
@@ -369,6 +373,33 @@ class TelegramFrameoBot:
             reply_message_for_errors=None,
         )
 
+    async def _check_private_quality_pre_download(self, message: Message) -> bool:
+        """
+        Prüft Qualitätsregeln im Direktchat (vor dem Download).
+        Gibt True zurück, wenn das Bild weiterverarbeitet werden darf.
+        """
+        if self.config.private_only_uncompressed_documents and message.photo:
+            await message.reply_text(
+                "Im Direktchat sind nur unkomprimierte Bilddateien erlaubt. "
+                "Bitte sende das Foto über das Büroklammer-Symbol als *Datei (ohne Komprimierung)*.",
+                parse_mode="Markdown",
+            )
+            return False
+
+        min_edge = self.config.private_min_image_long_edge
+        if min_edge > 0 and message.photo:
+            best = message.photo[-1]
+            w = getattr(best, "width", None)
+            h = getattr(best, "height", None)
+            if isinstance(w, int) and isinstance(h, int) and w > 0 and h > 0:
+                if max(w, h) < min_edge:
+                    await message.reply_text(
+                        f"Das Bild hat nur {w}×{h} px (Minimum im Direktchat: {min_edge} px auf der längeren Seite). "
+                        "Bitte als HD-Foto oder unkomprimierte Datei senden."
+                    )
+                    return False
+        return True
+
     async def _download_and_send(
         self,
         *,
@@ -380,6 +411,7 @@ class TelegramFrameoBot:
         ext: str,
         caption: str | None,
         reply_message_for_errors: Message | None,
+        enforce_min_long_edge: int = 0,
     ) -> None:
         temp_path = self.config.temp_photo_dir / f"{uuid.uuid4().hex}{ext}"
 
@@ -390,6 +422,23 @@ class TelegramFrameoBot:
                 os.chmod(temp_path, 0o600)
             except OSError:
                 pass
+
+            if enforce_min_long_edge > 0:
+                dims = get_image_dimensions(temp_path)
+                if dims is not None and max(dims) < enforce_min_long_edge:
+                    w, h = dims
+                    logger.info(
+                        "Bild im Direktchat wegen zu geringer Auflösung abgelehnt (%dx%d < %d).",
+                        w,
+                        h,
+                        enforce_min_long_edge,
+                    )
+                    if reply_message_for_errors is not None:
+                        await reply_message_for_errors.reply_text(
+                            f"Das Bild hat nur {w}×{h} px (Minimum im Direktchat: {enforce_min_long_edge} px auf der längeren Seite). "
+                            "Bitte in höherer Auflösung senden."
+                        )
+                    return
 
             effective_caption = caption if self.config.forward_captions else None
             await self.frameo.send_photo(temp_path, caption=effective_caption)
