@@ -16,9 +16,17 @@ class FrameoSendError(RuntimeError):
 class FrameoClient:
     """Asynchroner Wrapper um das unframeo-CLI (ohne Shell-Aufruf, sicher gegen Injection)."""
 
-    def __init__(self, config: BotConfig, timeout_seconds: float = 90.0) -> None:
+    def __init__(
+        self,
+        config: BotConfig,
+        timeout_seconds: float = 90.0,
+        max_attempts: int = 3,
+        retry_delay_seconds: float = 3.0,
+    ) -> None:
         self._config = config
         self._timeout = timeout_seconds
+        self._max_attempts = max(1, max_attempts)
+        self._retry_delay = max(0.0, retry_delay_seconds)
         self._send_lock = asyncio.Lock()
 
     def build_send_command(
@@ -54,34 +62,55 @@ class FrameoClient:
 
         # Sequenziell senden, damit z. B. Telegram-Alben (mehrere Fotos gleichzeitig) sauber ankommen
         async with self._send_lock:
-            try:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
-            except FileNotFoundError as exc:
-                raise FrameoSendError(
-                    f"unframeo Binary nicht gefunden: {self._config.unframeo_bin!r}"
-                ) from exc
+            last_error: FrameoSendError | None = None
+            for attempt in range(1, self._max_attempts + 1):
+                try:
+                    await self._run_send_once(cmd)
+                    logger.info("Foto erfolgreich an Frameo übertragen.")
+                    return
+                except FrameoSendError as exc:
+                    last_error = exc
+                    if attempt < self._max_attempts:
+                        delay = self._retry_delay * attempt
+                        logger.warning(
+                            "Frameo-Übertragung fehlgeschlagen (Versuch %d/%d): %s – erneuter Versuch in %.0fs.",
+                            attempt,
+                            self._max_attempts,
+                            exc,
+                            delay,
+                        )
+                        await asyncio.sleep(delay)
 
-            try:
-                stdout, stderr = await asyncio.wait_for(
-                    proc.communicate(), timeout=self._timeout
-                )
-            except asyncio.TimeoutError as exc:
-                proc.kill()
-                await proc.wait()
-                raise FrameoSendError(
-                    f"Timeout beim Senden an Frameo nach {self._timeout:.0f}s."
-                ) from exc
+            assert last_error is not None
+            raise last_error
 
-            if proc.returncode != 0:
-                err_msg = (
-                    stderr.decode("utf-8", errors="replace").strip()
-                    or stdout.decode("utf-8", errors="replace").strip()
-                    or f"Exit-Code {proc.returncode}"
-                )
-                raise FrameoSendError(f"unframeo Fehler: {err_msg}")
+    async def _run_send_once(self, cmd: list[str]) -> None:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except FileNotFoundError as exc:
+            raise FrameoSendError(
+                f"unframeo Binary nicht gefunden: {self._config.unframeo_bin!r}"
+            ) from exc
 
-            logger.info("Foto erfolgreich an Frameo übertragen.")
+        try:
+            stdout, stderr = await asyncio.wait_for(
+                proc.communicate(), timeout=self._timeout
+            )
+        except asyncio.TimeoutError as exc:
+            proc.kill()
+            await proc.wait()
+            raise FrameoSendError(
+                f"Timeout beim Senden an Frameo nach {self._timeout:.0f}s."
+            ) from exc
+
+        if proc.returncode != 0:
+            err_msg = (
+                stderr.decode("utf-8", errors="replace").strip()
+                or stdout.decode("utf-8", errors="replace").strip()
+                or f"Exit-Code {proc.returncode}"
+            )
+            raise FrameoSendError(f"unframeo Fehler: {err_msg}")

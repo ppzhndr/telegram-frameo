@@ -409,6 +409,25 @@ class TestTelegramFrameoBot(unittest.TestCase):
 
         asyncio.run(_run())
 
+    def test_frameo_client_retries_transient_errors(self) -> None:
+        async def _run() -> None:
+            client = FrameoClient(
+                self.config, max_attempts=3, retry_delay_seconds=0.0
+            )
+            calls = 0
+
+            async def flaky_send(cmd: list[str]) -> None:
+                nonlocal calls
+                calls += 1
+                if calls < 2:
+                    raise FrameoSendError("unframeo: sdg: connection closed")
+
+            with patch.object(client, "_run_send_once", side_effect=flaky_send):
+                await client.send_photo(self.tmp_dir / "photo.jpg")
+            self.assertEqual(calls, 2)
+
+        asyncio.run(_run())
+
     def test_unframeo_config_b64_decoding(self) -> None:
         payload = b'{"frames": []}'
         b64 = base64.b64encode(payload).decode("ascii")
