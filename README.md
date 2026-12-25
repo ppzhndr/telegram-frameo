@@ -87,8 +87,8 @@ python -m src.bot
 3. Verbinde dich per SSH und installiere Docker (`sudo apt update && sudo apt install -y docker.io docker-compose-v2 git`).
 4. Klone dein privates GitHub-Repo auf die VM:
    ```bash
-   git clone https://github.com/DEIN_USER/telegram-frameo-bot.git
-   cd telegram-frameo-bot
+   git clone https://github.com/ppzhndr/telegram-frameo.git
+   cd telegram-frameo
    cp .env.example .env
    nano .env
    ```
