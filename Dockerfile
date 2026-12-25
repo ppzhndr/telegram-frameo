@@ -1,8 +1,8 @@
-# Stage 1: Build pinned unframeo CLI from source (geprüftes Release v0.1.0)
+# Stage 1: Build pinned unframeo CLI from source (geprüfter Commit 4c5815e inkl. Frameo Prefix-20-Fix)
 FROM golang:1.26-alpine AS unframeo-builder
 
 RUN apk add --no-cache git ca-certificates
-RUN CGO_ENABLED=0 go install github.com/borje/unframeo/cmd/unframeo@v0.1.0
+RUN CGO_ENABLED=0 go install github.com/borje/unframeo/cmd/unframeo@4c5815eb314e1fde80805724b7bf7db506bc24b5
 
 # Stage 2: Minimal Python runtime
 FROM python:3.12-slim

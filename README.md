@@ -71,7 +71,7 @@ docker compose run --rm telegram-frameo-bot unframeo -config /config/config.json
 
 ### Lokal ohne Docker (macOS / Linux):
 ```bash
-go install github.com/borje/unframeo/cmd/unframeo@v0.1.0
+go install github.com/borje/unframeo/cmd/unframeo@4c5815eb314e1fde80805724b7bf7db506bc24b5
 mkdir -p unframeo-config
 ~/go/bin/unframeo -config ./unframeo-config/config.json pair DEIN_CODE
 ```
