@@ -4,6 +4,8 @@ Ein datenschutzfreundlicher Telegram-Bot, der **automatisch alle Fotos (keine Vi
 
 Der Versand an den Bilderrahmen erfolgt über das Open-Source-Tool [`unframeo`](https://github.com/borje/unframeo) – ganz ohne Basteln oder Modifizieren der Rahmen-Firmware.
 
+> **Datenschutz & Prozessdiagramme:** Eine ausführliche Erklärung inkl. Ablauf- und Datenflussdiagrammen findest du in [DATENSCHUTZ.md](./DATENSCHUTZ.md).
+
 ## Features & Datenschutz
 - **Direktchat:** Jedes Foto, das du direkt an den Bot sendest (oder aus einer Gruppe weiterleitest), geht sofort an deinen Frameo-Bilderrahmen.
 - **Gruppen-Steuerung (`GROUP_MODE=trigger`, Standard):** Fotos in der Familiengruppe werden erst auf Kommando übertragen:
