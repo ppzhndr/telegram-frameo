@@ -13,7 +13,7 @@ services:
       - ./unframeo-config:/config
     # Temporäre Fotos liegen ausschließlich im Arbeitsspeicher (RAM)
     tmpfs:
-      - /dev/shm/telegram-frameo:size=64m,mode=0700
+      - /dev/shm/telegram-frameo:size=64m,uid=1000,gid=1000,mode=0700
       - /tmp:size=16m,mode=1777
     read_only: true
     security_opt:
