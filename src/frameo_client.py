@@ -24,6 +24,8 @@ class FrameoClient:
     def build_send_command(
         self, photo_path: Path, caption: str | None = None
     ) -> list[str]:
+        # Wichtig: unframeo erwartet ALLE Flags VOR dem Subcommand "send"
+        # (Usage: unframeo [options] <command> [arguments])
         cmd: list[str] = [self._config.unframeo_bin]
 
         if self._config.unframeo_config is not None:
@@ -33,7 +35,7 @@ class FrameoClient:
             cmd.extend(["-frame", self._config.unframeo_frame])
 
         cmd.extend(["-net", self._config.unframeo_net])
-        cmd.append("send")
+        cmd.extend(["-timeout", f"{int(self._timeout)}s"])
 
         if self._config.unframeo_fit:
             cmd.append("-fit")
@@ -43,6 +45,7 @@ class FrameoClient:
             if cleaned:
                 cmd.extend(["-caption", cleaned[:200]])
 
+        cmd.append("send")
         cmd.append(str(photo_path))
         return cmd
 

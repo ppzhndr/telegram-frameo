@@ -52,6 +52,13 @@ def extract_image_file_info(
     if config.accept_image_documents and message.document:
         mime = (message.document.mime_type or "").lower()
         if mime in ALLOWED_IMAGE_MIME_TYPES:
+            # Telegram Bot API erlaubt max. 20 MB Downloadgröße
+            file_size = getattr(message.document, "file_size", None)
+            if isinstance(file_size, int) and file_size > 20 * 1024 * 1024:
+                logger.warning(
+                    "Bild-Dokument übersprungen (größer als 20 MB Telegram-Limit)."
+                )
+                return None
             return message.document.file_id, MIME_TO_EXTENSION[mime]
 
     return None
@@ -173,8 +180,11 @@ class TelegramFrameoBot:
         if self.config.enable_id_command:
             app.add_handler(CommandHandler("id", self.handle_id))
 
-        # Nur Fotos und (optional) Bild-Dokumente annehmen – Videos/GIFs/Audio werden nicht verarbeitet
-        media_filter = filters.PHOTO | filters.Document.ALL
+        # Nur neue Fotos und (optional) Bild-Dokumente annehmen – Videos/GIFs/Audio und bearbeitete Nachrichten ignorieren
+        media_filter = (
+            (filters.PHOTO | filters.Document.ALL)
+            & ~filters.UpdateType.EDITED_MESSAGE
+        )
         app.add_handler(MessageHandler(media_filter, self.handle_media))
 
         return app

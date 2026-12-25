@@ -145,6 +145,6 @@ class BotConfig:
                 os.getenv("ACCEPT_IMAGE_DOCUMENTS"), True
             ),
             react_on_success=_parse_bool(os.getenv("REACT_ON_SUCCESS"), True),
-            enable_id_command=_parse_bool(os.getenv("ENABLE_ID_COMMAND"), True),
+            enable_id_command=_parse_bool(os.getenv("ENABLE_ID_COMMAND"), False),
             temp_photo_dir=temp_dir,
         )

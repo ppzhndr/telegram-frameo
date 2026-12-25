@@ -60,9 +60,9 @@ docker compose run --rm telegram-frameo-bot unframeo -config /config/config.json
 
 ### Lokal ohne Docker (macOS / Linux):
 ```bash
-go install github.com/borje/unframeo@latest
+go install github.com/borje/unframeo/cmd/unframeo@v0.1.0
 mkdir -p unframeo-config
-unframeo -config ./unframeo-config/config.json pair DEIN_CODE
+~/go/bin/unframeo -config ./unframeo-config/config.json pair DEIN_CODE
 ```
 
 Danach kannst du den Bot starten:

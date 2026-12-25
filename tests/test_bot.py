@@ -11,12 +11,16 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 # Leichte Stubs, falls python-telegram-bot / python-dotenv lokal noch nicht installiert sind
-if "dotenv" not in sys.modules:
+try:
+    import dotenv  # noqa: F401
+except ImportError:
     dotenv_stub = types.ModuleType("dotenv")
     dotenv_stub.load_dotenv = lambda *args, **kwargs: False  # type: ignore[attr-defined]
     sys.modules["dotenv"] = dotenv_stub
 
-if "telegram" not in sys.modules:
+try:
+    import telegram  # noqa: F401
+except ImportError:
     tg_stub = types.ModuleType("telegram")
     tg_stub.Message = MagicMock  # type: ignore[attr-defined]
     tg_stub.Update = MagicMock  # type: ignore[attr-defined]
@@ -107,9 +111,16 @@ class TestTelegramFrameoBot(unittest.TestCase):
         self.assertIsNone(extract_image_file_info(_make_message(document=mp4_doc), self.config))
 
     def test_accepts_static_image_documents_only_when_enabled(self) -> None:
-        png_doc = MagicMock(file_id="png_id", mime_type="image/png")
+        png_doc = MagicMock(file_id="png_id", mime_type="image/png", file_size=1024)
         msg = _make_message(document=png_doc)
         self.assertEqual(extract_image_file_info(msg, self.config), ("png_id", ".png"))
+
+        huge_doc = MagicMock(
+            file_id="huge_id", mime_type="image/png", file_size=25 * 1024 * 1024
+        )
+        self.assertIsNone(
+            extract_image_file_info(_make_message(document=huge_doc), self.config)
+        )
 
         disabled_cfg = _make_config(self.tmp_dir, accept_image_documents=False)
         self.assertIsNone(extract_image_file_info(msg, disabled_cfg))
@@ -134,10 +145,12 @@ class TestTelegramFrameoBot(unittest.TestCase):
                 "OmaRahmen",
                 "-net",
                 "local",
-                "send",
+                "-timeout",
+                "90s",
                 "-fit",
                 "-caption",
                 "Hallo Familie!",
+                "send",
                 str(photo),
             ],
         )

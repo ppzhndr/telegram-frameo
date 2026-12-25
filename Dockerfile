@@ -1,8 +1,8 @@
-# Stage 1: Build unframeo CLI from source
-FROM golang:1.24-alpine AS unframeo-builder
+# Stage 1: Build pinned unframeo CLI from source (geprüftes Release v0.1.0)
+FROM golang:1.26-alpine AS unframeo-builder
 
 RUN apk add --no-cache git ca-certificates
-RUN CGO_ENABLED=0 go install github.com/borje/unframeo@latest
+RUN CGO_ENABLED=0 go install github.com/borje/unframeo/cmd/unframeo@v0.1.0
 
 # Stage 2: Minimal Python runtime
 FROM python:3.12-slim
