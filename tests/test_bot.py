@@ -38,6 +38,7 @@ except ImportError:
     sys.modules["telegram.ext"] = tg_ext_stub
 
 from src.bot import (
+    FileTooLargeError,
     TelegramFrameoBot,
     extract_frameo_caption_trigger,
     extract_image_file_info,
@@ -110,6 +111,7 @@ def _make_context(seen_paths: list[Path]) -> MagicMock:
     context = MagicMock()
     context.bot.get_file = AsyncMock(return_value=tg_file)
     context.bot.set_message_reaction = AsyncMock()
+    context.bot.send_message = AsyncMock()
     return context
 
 
@@ -175,9 +177,8 @@ class TestTelegramFrameoBot(unittest.TestCase):
         huge_doc = MagicMock(
             file_id="huge_id", mime_type="image/png", file_size=25 * 1024 * 1024
         )
-        self.assertIsNone(
+        with self.assertRaises(FileTooLargeError):
             extract_image_file_info(_make_message(document=huge_doc), self.config)
-        )
 
         disabled_cfg = _make_config(self.tmp_dir, accept_image_documents=False)
         self.assertIsNone(extract_image_file_info(msg, disabled_cfg))
@@ -233,11 +234,12 @@ class TestTelegramFrameoBot(unittest.TestCase):
             self.assertEqual(len(seen_paths), 1)
             self.assertFalse(seen_paths[0].exists(), "Temporäres Foto wurde nicht gelöscht!")
 
-            # Fehlerfall: Auch bei FrameoSendError wird die Temp-Datei gelöscht
+            # Fehlerfall: Auch bei FrameoSendError wird die Temp-Datei gelöscht + Fehlermeldung gesendet
             frameo.send_photo = AsyncMock(side_effect=FrameoSendError("offline"))
             await bot.handle_media(update, context)
             self.assertEqual(len(seen_paths), 2)
             self.assertFalse(seen_paths[1].exists(), "Temporäres Foto blieb nach Fehler liegen!")
+            update.effective_message.reply_text.assert_awaited_once()
 
         asyncio.run(_run())
 

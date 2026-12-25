@@ -79,12 +79,20 @@ def extract_frameo_caption_trigger(caption: str | None) -> tuple[bool, str | Non
     return True, (cleaned or None)
 
 
+MAX_TELEGRAM_BOT_FILE_BYTES = 20 * 1024 * 1024
+
+
+class FileTooLargeError(ValueError):
+    """Wird ausgelöst, wenn ein Bild-Dokument das 20-MB-Limit der Telegram Bot API überschreitet."""
+
+
 def extract_image_file_info(
     message: Message, config: BotConfig
 ) -> tuple[str, str] | None:
     """
     Prüft, ob die Nachricht ein erlaubtes statisches Bild enthält.
     Gibt (file_id, file_extension) zurück oder None (z. B. bei Videos, GIFs, Stickern).
+    Löst FileTooLargeError aus, wenn ein Bild-Dokument > 20 MB groß ist.
     """
     # Videos, Animationen/GIFs und Videonachrichten strikt ignorieren
     if message.video or message.animation or message.video_note or message.sticker:
@@ -100,11 +108,11 @@ def extract_image_file_info(
         if mime in ALLOWED_IMAGE_MIME_TYPES:
             # Telegram Bot API erlaubt max. 20 MB Downloadgröße
             file_size = getattr(message.document, "file_size", None)
-            if isinstance(file_size, int) and file_size > 20 * 1024 * 1024:
+            if isinstance(file_size, int) and file_size > MAX_TELEGRAM_BOT_FILE_BYTES:
                 logger.warning(
                     "Bild-Dokument übersprungen (größer als 20 MB Telegram-Limit)."
                 )
-                return None
+                raise FileTooLargeError("Bild ist größer als 20 MB (Telegram-Limit).")
             return message.document.file_id, MIME_TO_EXTENSION[mime]
 
     return None
@@ -216,8 +224,17 @@ class TelegramFrameoBot:
                 )
             return
 
-        image_info = extract_image_file_info(target, self.config)
+        try:
+            image_info = extract_image_file_info(target, self.config)
+        except FileTooLargeError:
+            await message.reply_text(
+                "❌ Das Bild ist größer als 20 MB (Telegram-Bot-Limit) und kann leider nicht automatisch übertragen werden."
+            )
+            return
         if image_info is None:
+            await message.reply_text(
+                "❌ Diese Nachricht enthält kein unterstütztes Bild (Videos, GIFs und Text werden nicht an den Bilderrahmen gesendet)."
+            )
             return
 
         file_id, ext = image_info
@@ -251,7 +268,14 @@ class TelegramFrameoBot:
             )
             return
 
-        image_info = extract_image_file_info(message, self.config)
+        try:
+            image_info = extract_image_file_info(message, self.config)
+        except FileTooLargeError:
+            if chat.type == "private":
+                await message.reply_text(
+                    "❌ Das Bild ist größer als 20 MB (Telegram-Bot-Limit) und kann leider nicht automatisch übertragen werden."
+                )
+            return
         if image_info is None:
             return
 
@@ -459,20 +483,54 @@ class TelegramFrameoBot:
                 target_message_id,
                 exc,
             )
-            if chat_type == "private" and reply_message_for_errors is not None:
-                await reply_message_for_errors.reply_text(
-                    "Das Bild konnte leider nicht an den Bilderrahmen gesendet werden. "
-                    "Bitte später erneut versuchen."
-                )
+            await self._notify_send_error(
+                context=context,
+                chat_id=chat_id,
+                target_message_id=target_message_id,
+                reply_message=reply_message_for_errors,
+            )
         except Exception:
             logger.exception(
                 "Unerwarteter Fehler bei Bildverarbeitung (chat_id=%s, message_id=%s).",
                 chat_id,
                 target_message_id,
             )
+            await self._notify_send_error(
+                context=context,
+                chat_id=chat_id,
+                target_message_id=target_message_id,
+                reply_message=reply_message_for_errors,
+            )
         finally:
             # Datenschutz: Temporäres Bild IMMER sofort löschen
             _secure_delete(temp_path)
+
+    async def _notify_send_error(
+        self,
+        *,
+        context: ContextTypes.DEFAULT_TYPE,
+        chat_id: int,
+        target_message_id: int,
+        reply_message: Message | None,
+    ) -> None:
+        err_text = (
+            "❌ Das Bild konnte leider nicht an den Frameo-Bilderrahmen gesendet werden. "
+            "Bitte prüfe, ob der Rahmen online ist, und versuche es später erneut."
+        )
+        try:
+            if reply_message is not None:
+                await reply_message.reply_text(err_text)
+            else:
+                await context.bot.send_message(
+                    chat_id=chat_id,
+                    text=err_text,
+                    reply_to_message_id=target_message_id,
+                )
+        except Exception:
+            logger.warning(
+                "Fehlermeldung konnte nicht in Telegram gesendet werden (chat_id=%s).",
+                chat_id,
+            )
 
     async def _mark_success(
         self, context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int
