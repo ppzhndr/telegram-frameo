@@ -1,0 +1,24 @@
+services:
+  telegram-frameo-bot:
+    build: .
+    container_name: telegram-frameo-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - UNFRAMEO_CONFIG=/config/config.json
+      - TEMP_PHOTO_DIR=/dev/shm/telegram-frameo
+    volumes:
+      # Speichert nur die Frameo-Kopplungsdaten (keine Fotos)
+      - ./unframeo-config:/config
+    # Temporäre Fotos liegen ausschließlich im Arbeitsspeicher (RAM)
+    tmpfs:
+      - /dev/shm/telegram-frameo:size=64m,mode=0700
+      - /tmp:size=16m,mode=1777
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Optional für lokale mDNS-Erkennung im selben WLAN unter Linux:
+    # network_mode: host
