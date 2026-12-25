@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
+from collections import OrderedDict
+from dataclasses import dataclass
 from pathlib import Path
 
 from telegram import Message, ReactionTypeEmoji, Update
@@ -12,10 +15,16 @@ from telegram.ext import (
     CommandHandler,
     ContextTypes,
     MessageHandler,
+    MessageReactionHandler,
     filters,
 )
 
-from .config import ALLOWED_IMAGE_MIME_TYPES, MIME_TO_EXTENSION, BotConfig
+from .config import (
+    ALLOWED_IMAGE_MIME_TYPES,
+    MIME_TO_EXTENSION,
+    BotConfig,
+    normalize_emoji,
+)
 from .frameo_client import FrameoClient, FrameoSendError
 
 logging.basicConfig(
@@ -28,9 +37,45 @@ logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 logger = logging.getLogger("telegram_frameo_bot")
 
+# Matcht /frameo oder /frameo@MeinBotName als eigenes Wort (case-insensitive)
+_FRAMEO_CMD_RE = re.compile(r"(?<!\S)/frameo(?:@[A-Za-z0-9_]+)?(?!\S)", re.IGNORECASE)
+
+MAX_CACHED_GROUP_PHOTOS = 500
+MAX_SENT_MESSAGE_HISTORY = 1000
+
+
+@dataclass(frozen=True)
+class CachedPhoto:
+    file_id: str
+    ext: str
+    caption: str | None
+
 
 def is_chat_allowed(chat_id: int, config: BotConfig) -> bool:
     return chat_id in config.allowed_chat_ids
+
+
+def is_trigger_user_allowed(user_id: int | None, config: BotConfig) -> bool:
+    """Prüft optional, ob ein bestimmter Nutzer in einer Gruppe den Versand auslösen darf."""
+    if not config.allowed_trigger_user_ids:
+        return True
+    if user_id is None:
+        return False
+    return user_id in config.allowed_trigger_user_ids
+
+
+def extract_frameo_caption_trigger(caption: str | None) -> tuple[bool, str | None]:
+    """
+    Prüft, ob '/frameo' in einer Bildunterschrift steht.
+    Gibt (triggered, bereinigte_caption) zurück.
+    """
+    if not caption:
+        return False, None
+    if not _FRAMEO_CMD_RE.search(caption):
+        return False, caption
+    cleaned = _FRAMEO_CMD_RE.sub("", caption)
+    cleaned = " ".join(cleaned.split()).strip()
+    return True, (cleaned or None)
 
 
 def extract_image_file_info(
@@ -76,6 +121,31 @@ class TelegramFrameoBot:
     def __init__(self, config: BotConfig, frameo: FrameoClient | None = None) -> None:
         self.config = config
         self.frameo = frameo or FrameoClient(config)
+        # Speichert nur (chat_id, message_id) -> Telegram file_id im RAM (NIEMALS Bilddaten)
+        self._group_photo_cache: OrderedDict[tuple[int, int], CachedPhoto] = (
+            OrderedDict()
+        )
+        # Verhindert doppelten Versand bei mehrfachen Reaktionen auf dasselbe Bild
+        self._sent_messages: OrderedDict[tuple[int, int], None] = OrderedDict()
+
+    def _cache_group_photo(
+        self, chat_id: int, message_id: int, photo: CachedPhoto
+    ) -> None:
+        key = (chat_id, message_id)
+        self._group_photo_cache[key] = photo
+        self._group_photo_cache.move_to_end(key)
+        while len(self._group_photo_cache) > MAX_CACHED_GROUP_PHOTOS:
+            self._group_photo_cache.popitem(last=False)
+
+    def _mark_sent(self, chat_id: int, message_id: int) -> None:
+        key = (chat_id, message_id)
+        self._sent_messages[key] = None
+        self._sent_messages.move_to_end(key)
+        while len(self._sent_messages) > MAX_SENT_MESSAGE_HISTORY:
+            self._sent_messages.popitem(last=False)
+
+    def _was_already_sent(self, chat_id: int, message_id: int) -> bool:
+        return (chat_id, message_id) in self._sent_messages
 
     async def handle_start(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -89,10 +159,19 @@ class TelegramFrameoBot:
             logger.info("Unautorisierter /start Versuch ignoriert (chat_id=%s).", chat.id)
             return
 
-        await message.reply_text(
-            "Hallo! Sende mir einfach Fotos (direkt hier oder in der freigegebenen Gruppe) – "
-            "ich schicke sie automatisch an den Frameo-Bilderrahmen. Videos werden ignoriert."
-        )
+        if chat.type == "private":
+            text = (
+                "Hallo! Schicke mir hier direkt Fotos (oder leite sie aus einer Gruppe weiter) – "
+                "ich sende sie automatisch an deinen Frameo-Bilderrahmen. Videos werden ignoriert."
+            )
+        else:
+            text = (
+                "Hallo! In dieser Gruppe schicke ich Fotos an den Frameo-Bilderrahmen, wenn:\n"
+                "• `/frameo` in der Bildunterschrift steht,\n"
+                "• jemand mit `/frameo` auf ein Foto antwortet, oder\n"
+                "• mit dem freigegebenen Emoji auf das Foto reagiert wird."
+            )
+        await message.reply_text(text, parse_mode="Markdown")
 
     async def handle_id(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
@@ -106,6 +185,56 @@ class TelegramFrameoBot:
 
         await message.reply_text(f"Chat-ID: `{chat.id}`", parse_mode="Markdown")
 
+    async def handle_frameo_command(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        """Verarbeitet '/frameo [optionale Caption]' als Antwort (Reply) auf ein Foto."""
+        chat = update.effective_chat
+        message = update.effective_message
+        if not chat or not message:
+            return
+
+        if not is_chat_allowed(chat.id, self.config):
+            logger.info(
+                "/frameo aus nicht freigegebenem Chat ignoriert (chat_id=%s).", chat.id
+            )
+            return
+
+        user_id = update.effective_user.id if update.effective_user else None
+        if chat.type != "private" and not is_trigger_user_allowed(user_id, self.config):
+            logger.info(
+                "/frameo von nicht berechtigtem Nutzer ignoriert (chat_id=%s).", chat.id
+            )
+            return
+
+        target = message.reply_to_message
+        if not target:
+            if chat.type == "private":
+                await message.reply_text(
+                    "Tipp: Schicke mir einfach direkt ein Foto oder antworte mit /frameo auf ein Foto."
+                )
+            return
+
+        image_info = extract_image_file_info(target, self.config)
+        if image_info is None:
+            return
+
+        file_id, ext = image_info
+        # Optional neue Bildunterschrift aus '/frameo Neue Caption', sonst Original-Caption
+        _, override_caption = extract_frameo_caption_trigger(message.text)
+        caption = override_caption if override_caption is not None else target.caption
+
+        await self._download_and_send(
+            context=context,
+            chat_id=chat.id,
+            chat_type=chat.type,
+            target_message_id=target.message_id,
+            file_id=file_id,
+            ext=ext,
+            caption=caption,
+            reply_message_for_errors=message,
+        )
+
     async def handle_media(
         self, update: Update, context: ContextTypes.DEFAULT_TYPE
     ) -> None:
@@ -115,7 +244,10 @@ class TelegramFrameoBot:
             return
 
         if not is_chat_allowed(chat.id, self.config):
-            logger.info("Nachricht aus nicht freigegebenem Chat ignoriert (chat_id=%s).", chat.id)
+            logger.info(
+                "Nachricht aus nicht freigegebenem Chat ignoriert (chat_id=%s).",
+                chat.id,
+            )
             return
 
         image_info = extract_image_file_info(message, self.config)
@@ -123,6 +255,132 @@ class TelegramFrameoBot:
             return
 
         file_id, ext = image_info
+        has_cmd, cleaned_caption = extract_frameo_caption_trigger(message.caption)
+
+        # In Privatchats immer direkt senden
+        if chat.type == "private":
+            await self._download_and_send(
+                context=context,
+                chat_id=chat.id,
+                chat_type=chat.type,
+                target_message_id=message.message_id,
+                file_id=file_id,
+                ext=ext,
+                caption=cleaned_caption,
+                reply_message_for_errors=message,
+            )
+            return
+
+        # In Gruppen: Metadaten im RAM merken (für spätere Emoji-Reaktionen)
+        self._cache_group_photo(
+            chat.id,
+            message.message_id,
+            CachedPhoto(file_id=file_id, ext=ext, caption=cleaned_caption),
+        )
+
+        if self.config.group_mode == "auto":
+            await self._download_and_send(
+                context=context,
+                chat_id=chat.id,
+                chat_type=chat.type,
+                target_message_id=message.message_id,
+                file_id=file_id,
+                ext=ext,
+                caption=cleaned_caption,
+                reply_message_for_errors=None,
+            )
+            return
+
+        # group_mode == "trigger": nur senden, wenn '/frameo' in der Bildunterschrift steht
+        if has_cmd:
+            user_id = update.effective_user.id if update.effective_user else None
+            if not is_trigger_user_allowed(user_id, self.config):
+                logger.info(
+                    "/frameo Caption von nicht berechtigtem Nutzer ignoriert (chat_id=%s).",
+                    chat.id,
+                )
+                return
+            await self._download_and_send(
+                context=context,
+                chat_id=chat.id,
+                chat_type=chat.type,
+                target_message_id=message.message_id,
+                file_id=file_id,
+                ext=ext,
+                caption=cleaned_caption,
+                reply_message_for_errors=None,
+            )
+
+    async def handle_reaction(
+        self, update: Update, context: ContextTypes.DEFAULT_TYPE
+    ) -> None:
+        reaction = update.message_reaction
+        if not reaction:
+            return
+
+        chat = reaction.chat
+        if not is_chat_allowed(chat.id, self.config):
+            return
+
+        user_id = reaction.user.id if reaction.user else None
+        if chat.type != "private" and not is_trigger_user_allowed(user_id, self.config):
+            return
+
+        old_emojis = {
+            normalize_emoji(r.emoji)
+            for r in reaction.old_reaction
+            if getattr(r, "emoji", None)
+        }
+        new_emojis = {
+            normalize_emoji(r.emoji)
+            for r in reaction.new_reaction
+            if getattr(r, "emoji", None)
+        }
+        added_emojis = new_emojis - old_emojis
+        if not (added_emojis & self.config.group_trigger_emojis):
+            return
+
+        key = (chat.id, reaction.message_id)
+        if self._was_already_sent(chat.id, reaction.message_id):
+            logger.info(
+                "Foto wurde bereits an Frameo gesendet, ignoriere weitere Reaktion (chat_id=%s, message_id=%s).",
+                chat.id,
+                reaction.message_id,
+            )
+            return
+
+        cached = self._group_photo_cache.get(key)
+        if cached is None:
+            logger.info(
+                "Reaktion auf nicht gecachtes Foto (z. B. vor Bot-Neustart gepostet) (chat_id=%s, message_id=%s).",
+                chat.id,
+                reaction.message_id,
+            )
+            return
+
+        await self._download_and_send(
+            context=context,
+            chat_id=chat.id,
+            chat_type=chat.type,
+            target_message_id=reaction.message_id,
+            file_id=cached.file_id,
+            ext=cached.ext,
+            caption=cached.caption,
+            reply_message_for_errors=None,
+        )
+
+    async def _download_and_send(
+        self,
+        *,
+        context: ContextTypes.DEFAULT_TYPE,
+        chat_id: int,
+        chat_type: str,
+        target_message_id: int,
+        file_id: str,
+        ext: str,
+        caption: str | None,
+        reply_message_for_errors: Message | None,
+    ) -> None:
         temp_path = self.config.temp_photo_dir / f"{uuid.uuid4().hex}{ext}"
 
         try:
@@ -133,42 +391,49 @@ class TelegramFrameoBot:
             except OSError:
                 pass
 
-            caption = message.caption if self.config.forward_captions else None
-            await self.frameo.send_photo(temp_path, caption=caption)
+            effective_caption = caption if self.config.forward_captions else None
+            await self.frameo.send_photo(temp_path, caption=effective_caption)
+            self._mark_sent(chat_id, target_message_id)
             logger.info(
                 "Bild weitergeleitet (chat_id=%s, message_id=%s).",
-                chat.id,
-                message.message_id,
+                chat_id,
+                target_message_id,
             )
 
             if self.config.react_on_success:
-                await self._mark_success(message)
+                await self._mark_success(context, chat_id, target_message_id)
 
         except FrameoSendError as exc:
             logger.error(
                 "Fehler beim Senden an Frameo (chat_id=%s, message_id=%s): %s",
-                chat.id,
-                message.message_id,
+                chat_id,
+                target_message_id,
                 exc,
             )
-            if chat.type == "private":
-                await message.reply_text(
+            if chat_type == "private" and reply_message_for_errors is not None:
+                await reply_message_for_errors.reply_text(
                     "Das Bild konnte leider nicht an den Bilderrahmen gesendet werden. "
                     "Bitte später erneut versuchen."
                 )
         except Exception:
             logger.exception(
                 "Unerwarteter Fehler bei Bildverarbeitung (chat_id=%s, message_id=%s).",
-                chat.id,
-                message.message_id,
+                chat_id,
+                target_message_id,
             )
         finally:
             # Datenschutz: Temporäres Bild IMMER sofort löschen
             _secure_delete(temp_path)
 
-    async def _mark_success(self, message: Message) -> None:
+    async def _mark_success(
+        self, context: ContextTypes.DEFAULT_TYPE, chat_id: int, message_id: int
+    ) -> None:
         try:
-            await message.set_reaction([ReactionTypeEmoji("👍")])
+            await context.bot.set_message_reaction(
+                chat_id=chat_id,
+                message_id=message_id,
+                reaction=[ReactionTypeEmoji("👍")],
+            )
         except Exception:
             # Falls Reaktionen in einer Gruppe deaktiviert sind, still ignorieren
             pass
@@ -177,6 +442,7 @@ class TelegramFrameoBot:
         app = ApplicationBuilder().token(self.config.telegram_bot_token).build()
 
         app.add_handler(CommandHandler("start", self.handle_start))
+        app.add_handler(CommandHandler("frameo", self.handle_frameo_command))
         if self.config.enable_id_command:
             app.add_handler(CommandHandler("id", self.handle_id))
 
@@ -186,6 +452,7 @@ class TelegramFrameoBot:
             & ~filters.UpdateType.EDITED_MESSAGE
         )
         app.add_handler(MessageHandler(media_filter, self.handle_media))
+        app.add_handler(MessageReactionHandler(self.handle_reaction))
 
         return app
 
@@ -196,8 +463,9 @@ def main() -> None:
     app = bot.build_application()
 
     logger.info(
-        "Bot gestartet (erlaubte Chats: %d, Netzwerkmodus: %s, RAM/Temp-Ordner: %s).",
+        "Bot gestartet (erlaubte Chats: %d, Gruppenmodus: %s, Netzwerkmodus: %s, RAM/Temp-Ordner: %s).",
         len(config.allowed_chat_ids),
+        config.group_mode,
         config.unframeo_net,
         config.temp_photo_dir,
     )

@@ -33,11 +33,17 @@ except ImportError:
     tg_ext_stub.CommandHandler = MagicMock  # type: ignore[attr-defined]
     tg_ext_stub.ContextTypes = MagicMock  # type: ignore[attr-defined]
     tg_ext_stub.MessageHandler = MagicMock  # type: ignore[attr-defined]
+    tg_ext_stub.MessageReactionHandler = MagicMock  # type: ignore[attr-defined]
     tg_ext_stub.filters = MagicMock()  # type: ignore[attr-defined]
     sys.modules["telegram.ext"] = tg_ext_stub
 
-from src.bot import TelegramFrameoBot, extract_image_file_info, is_chat_allowed
-from src.config import BotConfig
+from src.bot import (
+    TelegramFrameoBot,
+    extract_frameo_caption_trigger,
+    extract_image_file_info,
+    is_chat_allowed,
+)
+from src.config import BotConfig, normalize_emoji
 from src.frameo_client import FrameoClient, FrameoSendError
 
 
@@ -53,8 +59,11 @@ def _make_config(tmp_dir: Path, **overrides) -> BotConfig:
         forward_captions=True,
         accept_image_documents=True,
         react_on_success=True,
-        enable_id_command=True,
+        enable_id_command=False,
         temp_photo_dir=tmp_dir,
+        group_mode="trigger",
+        group_trigger_emojis=frozenset({normalize_emoji("🖼️"), normalize_emoji("🏆")}),
+        allowed_trigger_user_ids=frozenset(),
     )
     defaults.update(overrides)
     return BotConfig(**defaults)
@@ -69,10 +78,25 @@ def _make_message(**kwargs) -> MagicMock:
     msg.sticker = kwargs.get("sticker", None)
     msg.document = kwargs.get("document", None)
     msg.caption = kwargs.get("caption", None)
+    msg.text = kwargs.get("text", None)
     msg.message_id = kwargs.get("message_id", 1)
-    msg.set_reaction = AsyncMock()
+    msg.reply_to_message = kwargs.get("reply_to_message", None)
     msg.reply_text = AsyncMock()
     return msg
+
+
+def _make_context(seen_paths: list[Path]) -> MagicMock:
+    async def fake_download(custom_path: Path) -> None:
+        custom_path.write_bytes(b"fake-jpeg-data")
+        seen_paths.append(custom_path)
+
+    tg_file = MagicMock()
+    tg_file.download_to_drive = AsyncMock(side_effect=fake_download)
+
+    context = MagicMock()
+    context.bot.get_file = AsyncMock(return_value=tg_file)
+    context.bot.set_message_reaction = AsyncMock()
+    return context
 
 
 class TestTelegramFrameoBot(unittest.TestCase):
@@ -91,6 +115,25 @@ class TestTelegramFrameoBot(unittest.TestCase):
 
         empty_cfg = _make_config(self.tmp_dir, allowed_chat_ids=frozenset())
         self.assertFalse(is_chat_allowed(424242, empty_cfg))
+
+    def test_extract_frameo_caption_trigger(self) -> None:
+        self.assertEqual(extract_frameo_caption_trigger("/frameo"), (True, None))
+        self.assertEqual(
+            extract_frameo_caption_trigger("/frameo Urlaub in Rom"),
+            (True, "Urlaub in Rom"),
+        )
+        self.assertEqual(
+            extract_frameo_caption_trigger("Schönes Foto /FRAMEO@MeinBot!"),
+            (False, "Schönes Foto /FRAMEO@MeinBot!"),
+        )
+        self.assertEqual(
+            extract_frameo_caption_trigger("Schönes Foto /frameo@MeinBot"),
+            (True, "Schönes Foto"),
+        )
+        self.assertEqual(
+            extract_frameo_caption_trigger("Nur ein normales Foto"),
+            (False, "Nur ein normales Foto"),
+        )
 
     def test_extract_photo_picks_highest_resolution(self) -> None:
         small = MagicMock(file_id="small_id")
@@ -155,23 +198,13 @@ class TestTelegramFrameoBot(unittest.TestCase):
             ],
         )
 
-    def test_handle_media_deletes_temp_file_on_success_and_error(self) -> None:
+    def test_private_chat_sends_immediately_and_deletes_temp_file(self) -> None:
         async def _run() -> None:
-            # 1) Erfolgsfall: Temp-Datei wird erstellt und danach gelöscht
             seen_paths: list[Path] = []
-
-            async def fake_download(custom_path: Path) -> None:
-                custom_path.write_bytes(b"fake-jpeg-data")
-                seen_paths.append(custom_path)
-
-            tg_file = MagicMock()
-            tg_file.download_to_drive = AsyncMock(side_effect=fake_download)
-
-            context = MagicMock()
-            context.bot.get_file = AsyncMock(return_value=tg_file)
+            context = _make_context(seen_paths)
 
             update = MagicMock()
-            update.effective_chat = MagicMock(id=-100111222333, type="supergroup")
+            update.effective_chat = MagicMock(id=424242, type="private")
             update.effective_message = _make_message(
                 photo=[MagicMock(file_id="p1")], caption="Urlaub"
             )
@@ -186,11 +219,103 @@ class TestTelegramFrameoBot(unittest.TestCase):
             self.assertEqual(len(seen_paths), 1)
             self.assertFalse(seen_paths[0].exists(), "Temporäres Foto wurde nicht gelöscht!")
 
-            # 2) Fehlerfall: Auch bei FrameoSendError wird die Temp-Datei gelöscht
+            # Fehlerfall: Auch bei FrameoSendError wird die Temp-Datei gelöscht
             frameo.send_photo = AsyncMock(side_effect=FrameoSendError("offline"))
             await bot.handle_media(update, context)
             self.assertEqual(len(seen_paths), 2)
             self.assertFalse(seen_paths[1].exists(), "Temporäres Foto blieb nach Fehler liegen!")
+
+        asyncio.run(_run())
+
+    def test_group_trigger_mode_caption_reply_and_emoji_reaction(self) -> None:
+        async def _run() -> None:
+            seen_paths: list[Path] = []
+            context = _make_context(seen_paths)
+            frameo = MagicMock(spec=FrameoClient)
+            frameo.send_photo = AsyncMock()
+            bot = TelegramFrameoBot(self.config, frameo=frameo)
+
+            # 1) Normales Gruppenfoto OHNE /frameo -> nicht sofort senden, nur Metadaten cachen
+            normal_msg = _make_message(
+                message_id=10, photo=[MagicMock(file_id="g1")], caption="Oma & Opa"
+            )
+            upd1 = MagicMock(
+                effective_chat=MagicMock(id=-100111222333, type="supergroup"),
+                effective_message=normal_msg,
+                effective_user=MagicMock(id=777),
+            )
+            await bot.handle_media(upd1, context)
+            frameo.send_photo.assert_not_awaited()
+
+            # 2) Unbekannte Reaktion (😂) -> nichts passiert
+            react_other = MagicMock()
+            react_other.message_reaction = MagicMock(
+                chat=MagicMock(id=-100111222333, type="supergroup"),
+                message_id=10,
+                user=MagicMock(id=777),
+                old_reaction=(),
+                new_reaction=(MagicMock(emoji="😂"),),
+            )
+            await bot.handle_reaction(react_other, context)
+            frameo.send_photo.assert_not_awaited()
+
+            # 3) Bilderrahmen-Reaktion (auch ohne U+FE0F Variation Selector!) -> Foto wird gesendet
+            react_frame = MagicMock()
+            react_frame.message_reaction = MagicMock(
+                chat=MagicMock(id=-100111222333, type="supergroup"),
+                message_id=10,
+                user=MagicMock(id=777),
+                old_reaction=(),
+                new_reaction=(MagicMock(emoji="🖼"),),
+            )
+            await bot.handle_reaction(react_frame, context)
+            self.assertEqual(frameo.send_photo.await_count, 1)
+            self.assertEqual(frameo.send_photo.call_args.kwargs["caption"], "Oma & Opa")
+            self.assertFalse(seen_paths[-1].exists())
+
+            # 4) Zweite Reaktion auf dasselbe Foto -> kein doppelter Versand!
+            react_dup = MagicMock()
+            react_dup.message_reaction = MagicMock(
+                chat=MagicMock(id=-100111222333, type="supergroup"),
+                message_id=10,
+                user=MagicMock(id=888),
+                old_reaction=(),
+                new_reaction=(MagicMock(emoji="🏆"),),
+            )
+            await bot.handle_reaction(react_dup, context)
+            self.assertEqual(frameo.send_photo.await_count, 1)
+
+            # 5) Foto MIT /frameo direkt in der Bildunterschrift -> sofort gesendet, /frameo entfernt
+            cmd_caption_msg = _make_message(
+                message_id=11,
+                photo=[MagicMock(file_id="g2")],
+                caption="/frameo Grüße aus den Bergen",
+            )
+            upd2 = MagicMock(
+                effective_chat=MagicMock(id=-100111222333, type="supergroup"),
+                effective_message=cmd_caption_msg,
+                effective_user=MagicMock(id=777),
+            )
+            await bot.handle_media(upd2, context)
+            self.assertEqual(frameo.send_photo.await_count, 2)
+            self.assertEqual(
+                frameo.send_photo.call_args.kwargs["caption"], "Grüße aus den Bergen"
+            )
+
+            # 6) Reply mit /frameo auf ein Foto (mit neuer Caption)
+            reply_msg = _make_message(
+                message_id=12,
+                text="/frameo Neuer Titel",
+                reply_to_message=normal_msg,
+            )
+            upd3 = MagicMock(
+                effective_chat=MagicMock(id=-100111222333, type="supergroup"),
+                effective_message=reply_msg,
+                effective_user=MagicMock(id=777),
+            )
+            await bot.handle_frameo_command(upd3, context)
+            self.assertEqual(frameo.send_photo.await_count, 3)
+            self.assertEqual(frameo.send_photo.call_args.kwargs["caption"], "Neuer Titel")
 
         asyncio.run(_run())
 

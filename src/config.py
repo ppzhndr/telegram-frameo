@@ -26,13 +26,18 @@ MIME_TO_EXTENSION: dict[str, str] = {
 }
 
 
+def normalize_emoji(emoji: str) -> str:
+    """Entfernt Variation Selector-16 (U+FE0F), damit iOS/Android-Emojis identisch matchen."""
+    return emoji.strip().replace("\ufe0f", "")
+
+
 def _parse_bool(value: str | None, default: bool) -> bool:
     if value is None or value.strip() == "":
         return default
     return value.strip().lower() in {"1", "true", "yes", "on", "ja"}
 
 
-def _parse_chat_ids(raw: str | None) -> frozenset[int]:
+def _parse_int_set(raw: str | None) -> frozenset[int]:
     if not raw or not raw.strip():
         return frozenset()
     ids: set[int] = set()
@@ -42,6 +47,16 @@ def _parse_chat_ids(raw: str | None) -> frozenset[int]:
             continue
         ids.add(int(cleaned))
     return frozenset(ids)
+
+
+def _parse_emojis(raw: str | None, default: str) -> frozenset[str]:
+    source = raw if (raw is not None and raw.strip()) else default
+    emojis: set[str] = set()
+    for part in source.split(","):
+        norm = normalize_emoji(part)
+        if norm:
+            emojis.add(norm)
+    return frozenset(emojis)
 
 
 def _resolve_temp_dir(configured: str | None) -> Path:
@@ -101,6 +116,11 @@ class BotConfig:
     react_on_success: bool
     enable_id_command: bool
     temp_photo_dir: Path
+    group_mode: str = "trigger"
+    group_trigger_emojis: frozenset[str] = frozenset(
+        {normalize_emoji("🖼️"), normalize_emoji("🏆")}
+    )
+    allowed_trigger_user_ids: frozenset[int] = frozenset()
 
     @classmethod
     def from_env(cls) -> BotConfig:
@@ -116,6 +136,12 @@ class BotConfig:
                 f"Ungültiger UNFRAMEO_NET Wert: {net!r}. Erlaubt sind: auto, local, relay."
             )
 
+        group_mode = os.getenv("GROUP_MODE", "trigger").strip().lower()
+        if group_mode not in {"trigger", "auto"}:
+            raise ValueError(
+                f"Ungültiger GROUP_MODE Wert: {group_mode!r}. Erlaubt sind: trigger, auto."
+            )
+
         temp_dir = _resolve_temp_dir(os.getenv("TEMP_PHOTO_DIR"))
         unframeo_config = _resolve_unframeo_config(
             os.getenv("UNFRAMEO_CONFIG"),
@@ -123,7 +149,7 @@ class BotConfig:
             temp_dir,
         )
 
-        allowed_chat_ids = _parse_chat_ids(os.getenv("ALLOWED_CHAT_IDS"))
+        allowed_chat_ids = _parse_int_set(os.getenv("ALLOWED_CHAT_IDS"))
         if not allowed_chat_ids:
             logger.warning(
                 "ALLOWED_CHAT_IDS ist leer! Es werden aus Sicherheitsgründen KEINE Bilder weitergeleitet, "
@@ -147,4 +173,11 @@ class BotConfig:
             react_on_success=_parse_bool(os.getenv("REACT_ON_SUCCESS"), True),
             enable_id_command=_parse_bool(os.getenv("ENABLE_ID_COMMAND"), False),
             temp_photo_dir=temp_dir,
+            group_mode=group_mode,
+            group_trigger_emojis=_parse_emojis(
+                os.getenv("GROUP_TRIGGER_EMOJIS"), "🖼️,🏆"
+            ),
+            allowed_trigger_user_ids=_parse_int_set(
+                os.getenv("ALLOWED_TRIGGER_USER_IDS")
+            ),
         )

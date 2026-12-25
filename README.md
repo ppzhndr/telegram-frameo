@@ -5,11 +5,18 @@ Ein datenschutzfreundlicher Telegram-Bot, der **automatisch alle Fotos (keine Vi
 Der Versand an den Bilderrahmen erfolgt über das Open-Source-Tool [`unframeo`](https://github.com/borje/unframeo) – ganz ohne Basteln oder Modifizieren der Rahmen-Firmware.
 
 ## Features & Datenschutz
-- **Gruppen & Direktnachrichten:** Funktioniert in deiner Familiengruppe und wenn du dem Bot direkt Bilder schickst.
-- **Nur Bilder, keine Videos:** Komprimierte Telegram-Fotos sowie optional unkomprimierte Bilddateien (JPG/PNG/WebP) werden weitergeleitet. Videos, GIFs, Sticker und Sprachnachrichten werden ignoriert.
-- **Strikte Allowlist:** Nur Nachrichten aus explizit freigegebenen `ALLOWED_CHAT_IDS` werden verarbeitet. Fremde werden komplett ignoriert.
+- **Direktchat:** Jedes Foto, das du direkt an den Bot sendest (oder aus einer Gruppe weiterleitest), geht sofort an deinen Frameo-Bilderrahmen.
+- **Gruppen-Steuerung (`GROUP_MODE=trigger`, Standard):** Fotos in der Familiengruppe werden erst auf Kommando übertragen:
+  1. `/frameo` direkt in der Bildunterschrift (z. B. `/frameo Urlaub in Rom` – `/frameo` wird automatisch aus der Rahmen-Caption entfernt).
+  2. `/frameo` als **Antwort (Reply)** auf ein beliebiges Foto in der Gruppe (optional mit neuer Bildunterschrift: `/frameo Oma & Opa`).
+  3. **Emoji-Reaktion** auf ein Gruppenfoto (Standard: `🖼️` oder `🏆`, frei konfigurierbar über `GROUP_TRIGGER_EMOJIS`).
+     > **Wichtige Hinweise zu Emoji-Reaktionen:**
+     > - Für Reaktionen muss der Bot **Admin in der Gruppe** sein (Telegram schickt Reaktions-Events sonst nicht an Bots).
+     > - Das Bilderrahmen-Emoji `🖼️` ist auf iOS & Android als *Reaktion* leider nur mit **Telegram Premium** auswählbar. Deshalb ist standardmäßig zusätzlich `🏆` (kostenlos auf iOS & Android) aktiv – du kannst in `.env` beliebige kostenlose Standard-Reaktionen (z. B. `🤩`, `🔥`, `❤️`, `🎉`) eintragen.
+- **Nur Bilder, keine Videos:** Komprimierte Telegram-Fotos sowie optional unkomprimierte Bilddateien (JPG/PNG/WebP bis 20 MB) werden weitergeleitet. Videos, GIFs, Sticker, Sprachnachrichten und bearbeitete Nachrichten werden ignoriert.
+- **Strikte Allowlist:** Nur Nachrichten aus explizit freigegebenen `ALLOWED_CHAT_IDS` werden verarbeitet (und optional nur von `ALLOWED_TRIGGER_USER_IDS`). Fremde werden komplett ignoriert.
 - **Kein dauerhaftes Speichern:** Fotos werden unter Linux/Docker ausschließlich im **Arbeitsspeicher (`tmpfs` / `/dev/shm`)** zwischengespeichert und sofort nach dem Versand wieder gelöscht.
-- **Verschlüsselter Transport:** Im selben WLAN lokal, sonst über Frameos verschlüsseltes Peer-to-Peer-Relay (`-net auto`).
+- **Verschlüsselter Transport:** Im selben WLAN lokal, sonst über Frameos verschlüsseltes Peer-to-Peer-Relay (`-net auto`, E2E-verschlüsselt mit `NaCl crypto_box`).
 - **Keine sensiblen Logs:** Weder Bildinhalte noch Bildunterschriften oder Benutzernamen werden geloggt.
 
 ---
